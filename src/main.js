@@ -37,6 +37,7 @@ import { Game } from './game.js';
 import { Apocalypse } from './apocalypse.js';
 import { initTouchControls, isTouchDevice } from './touch.js';
 import { initGamepad } from './gamepad.js';
+import { createFrameLoop, pixelRatioFor } from './frame-budget.js';
 
 async function boot() {
   // ---- renderer ----
@@ -48,12 +49,12 @@ async function boot() {
   // and the title card is on screen long before the controls get built, so it goes on
   // as soon as the answer is known rather than at the end of the boot.
   if (touch) document.body.classList.add('touch');
-  const renderer = new THREE.WebGLRenderer({ antialias: !touch, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ antialias: false });
+  const resolution = () => pixelRatioFor(window.innerWidth, window.innerHeight, window.devicePixelRatio, touch);
+  renderer.setPixelRatio(resolution());
   renderer.setSize(window.innerWidth, window.innerHeight);
-  // A 3x phone display is 9x the pixels of a 1x one for a screen you hold at arm's
-  // length; 1.5 is the point where more stops being visible and only costs.
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, touch ? 1.5 : 2));
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.type = touch ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.78;
@@ -402,10 +403,12 @@ async function boot() {
 
   // ---- post processing ----
   const rt = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
-    // MSAA on a tile-based mobile GPU costs more than it is worth at this pixel ratio
-    type: THREE.HalfFloatType, samples: touch ? 0 : 4,
+    // Avoid a multi-sampled HDR buffer and its resolve on every frame.
+    type: THREE.HalfFloatType, samples: 0,
   });
   const composer = new EffectComposer(renderer, rt);
+  // Sizes passed to the composer below are already physical pixels.
+  composer.setPixelRatio(1);
   composer.addPass(new RenderPass(scene, camera));
   const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.26, 0.5, 0.86);
   composer.addPass(bloom);
@@ -413,12 +416,18 @@ async function boot() {
   composer.addPass(powerupPost);
   composer.addPass(new OutputPass());
 
-  window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
+  const resize = () => {
+    const width = window.innerWidth, height = window.innerHeight, scale = resolution();
+    camera.aspect = width / Math.max(1, height);
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    composer.setSize(window.innerWidth, window.innerHeight);
-  });
+    renderer.setPixelRatio(scale);
+    renderer.setSize(width, height);
+    composer.setSize(renderer.domElement.width, renderer.domElement.height);
+  };
+  resize();
+  // Coalesce resize bursts into one allocation pair on the next rendered frame.
+  let resizePending = false;
+  window.addEventListener('resize', () => { resizePending = true; });
 
   document.getElementById('loading').classList.add('hidden');
   document.getElementById('title').classList.remove('hidden');
@@ -495,18 +504,21 @@ async function boot() {
     }));
   }, 3000);
 
-  // ---- loop (setTimeout: rAF is suspended in some embedded browser guests) ----
-  const clock = new THREE.Clock();
+  // ---- one paced frame loop ----
+  let t = 0, lastUpdate = null, lastShadow = -Infinity;
   let loopErr = null;
   let frames = 0;
   if (game.debug) {
     setInterval(() => { document.title = 'DBS ' + frames + 'f' + (loopErr ? ' ERR' : ''); frames = 0; }, 1000);
   }
-  const tick = () => {
+  const tick = (now, firstDt) => {
     frames++;
     try {
-      const dt = Math.min(clock.getDelta(), 0.05);
-      const t = clock.elapsedTime;
+      if (resizePending) { resizePending = false; resize(); }
+      // Physics uses real elapsed time, not the scheduler's carried remainder.
+      const dt = lastUpdate === null ? firstDt : Math.max(0, Math.min((now - lastUpdate) / 1000, 0.05));
+      lastUpdate = now;
+      t += dt;
       game.update(dt, t);
       multiplayer.update(dt);
       roomUI.update(multiplayer);
@@ -528,7 +540,11 @@ async function boot() {
       bloom.strength = coffeeVision ? 0.48 : 0.26;
       bloom.radius = coffeeVision ? 0.65 : 0.5;
       bloom.threshold = coffeeVision ? 0.72 : 0.86;
-      composer.render();
+      if (now - lastShadow >= 46) {
+        renderer.shadowMap.needsUpdate = true;
+        lastShadow = now;
+      }
+      composer.render(dt);
     } catch (e) {
       if (loopErr !== e.message) {
         loopErr = e.message;
@@ -543,9 +559,24 @@ async function boot() {
         d.textContent = (e.message || e) + ' @ ' + (e.stack || '').split('\n')[1];
       }
     }
-    setTimeout(tick, 1000 / 60);
   };
-  tick();
+  const loop = createFrameLoop({
+    frame: tick, fps: () => game.state === 'title' || game.state === 'finished' ? 30 : 60,
+    hidden: () => document.hidden, getTime: () => performance.now(),
+    timer: (cb, ms) => setTimeout(cb, ms), clearTimer: id => clearTimeout(id),
+  });
+  // No physics, shadows or drawing in hidden tabs. Keep only the room heartbeat
+  // so a brief tab switch doesn't drop an active multiplayer session.
+  let heartbeat = null;
+  const visibilityChanged = () => {
+    lastUpdate = null;
+    loop.visibilityChanged();
+    if (heartbeat !== null) clearInterval(heartbeat);
+    heartbeat = document.hidden ? setInterval(() => multiplayer.advanceNetwork(1), 1000) : null;
+  };
+  document.addEventListener('visibilitychange', visibilityChanged);
+  loop.start();
+  if (document.hidden) visibilityChanged();
 }
 
 boot().catch(err => {

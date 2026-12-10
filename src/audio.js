@@ -123,7 +123,7 @@ export class AudioSys {
   // The track streams through an <audio> element so the 4 MB file doesn't have to
   // be fully decoded before the first note.
   startMusic() {
-    if (!this.ready || this.music) return;
+    if (!this.ready || this.musicEl) return;
     const el = new Audio('./departurbayspeedway.mp3');
     el.loop = true;
     el.crossOrigin = 'anonymous';

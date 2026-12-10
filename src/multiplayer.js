@@ -151,7 +151,8 @@ export class Multiplayer {
     const root=player.root.clone(true),sources=[],copies=[];
     player.root.traverse(o=>sources.push(o));root.traverse(o=>copies.push(o));
     const correspondence=new Map(sources.map((o,i)=>[o,copies[i]]));
-    for(const source of sources)if(source.isSkinnedMesh){const copy=correspondence.get(source);copy.skeleton=source.skeleton.clone();copy.skeleton.bones=source.skeleton.bones.map(b=>correspondence.get(b));copy.bindMatrix.copy(source.bindMatrix);copy.bind(copy.skeleton,copy.bindMatrix);}
+    const ownedSkeletons=new Set();
+    for(const source of sources)if(source.isSkinnedMesh){const copy=correspondence.get(source);copy.skeleton=source.skeleton.clone();ownedSkeletons.add(copy.skeleton);copy.skeleton.bones=source.skeleton.bones.map(b=>correspondence.get(b));copy.bindMatrix.copy(source.bindMatrix);copy.bind(copy.skeleton,copy.bindMatrix);}
     const lean=correspondence.get(player.leanG),pitch=correspondence.get(player.pitchG),bike=correspondence.get(player.bikeGroup),model=correspondence.get(player.modelRoot);
     // Local rig geometry is actively deformed. Reset clone source to the immutable
     // supplied mesh before creating its independent deformation buffers.
@@ -161,16 +162,19 @@ export class Multiplayer {
     root.updateMatrixWorld(true);
     const rig=model&&bike?new AuthoredRiderAnimation(model,bike):null;
     if(model){model.visible=true;for(const part of player.procParts||[]){const copy=correspondence.get(part);if(copy)copy.visible=false;}}
-    const remote={id,slot,name,root,leanGroup:lean,pitchGroup:pitch,rig,modelId:player.modelRoot?.uuid||'fallback',initialized:false,target:null,age:0,heading:0,lean:0,pitch:0,speed:0,wheelSpin:0};
+    const remote={id,slot,name,root,leanGroup:lean,pitchGroup:pitch,rig,ownedSkeletons,modelId:player.modelRoot?.uuid||'fallback',initialized:false,target:null,age:0,heading:0,lean:0,pitch:0,speed:0,wheelSpin:0};
     remote.colorCleanup=colorRider(rig,slot);remote.badge=riderBadge(id,slot,name);if(remote.badge)this.scene.add(remote.badge.sprite);this.scene.add(root);return remote;
   }
 
-  update(dt) {
-    dt=clamp(finite(dt),0,.1);
+  advanceNetwork(dt) {
     if(['active','waiting'].includes(this.status)){
-      this.elapsed+=dt*1000;
+      this.elapsed+=clamp(finite(dt),0,1)*1000;
       if(this.elapsed>=this.pollAfterMs&&!this.busy){this.elapsed=0;void this._poll();}
     }
+  }
+  update(dt) {
+    dt=clamp(finite(dt),0,.1);
+    this.advanceNetwork(dt);
     const mix=1-Math.exp(-dt*12);
     for(const remote of this.remotes.values()){
       const s=remote.target;if(!s)continue;remote.age+=dt;
@@ -196,7 +200,7 @@ export class Multiplayer {
     }
   }
 
-  _remove(id){const remote=this.remotes.get(id);if(!remote)return;this.scene.remove(remote.root);remote.colorCleanup?.();remote.rig?.dispose();if(remote.badge){this.scene.remove(remote.badge.sprite);remote.badge.texture.dispose();remote.badge.material.dispose();}this.remotes.delete(id);}
+  _remove(id){const remote=this.remotes.get(id);if(!remote)return;this.scene.remove(remote.root);remote.colorCleanup?.();remote.rig?.dispose();for(const skeleton of remote.ownedSkeletons)skeleton.dispose();if(remote.badge){this.scene.remove(remote.badge.sprite);remote.badge.texture.dispose();remote.badge.material.dispose();}this.remotes.delete(id);}
   _release(token){if(!token)return;void fetch(ENDPOINT+'/leave',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({token}),keepalive:true}).catch(()=>{});}
   _disconnect(error){
     if(this.status==='disconnected'||this.status==='idle')return;

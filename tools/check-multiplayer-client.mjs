@@ -12,3 +12,27 @@ await named.join();assert.equal(prompted,1);assert.equal(named.status,'idle');
 globalThis.fetch=async(url,options)=>{const body=JSON.parse(options.body);if(url.endsWith('/join'))sentName=body.name;return {ok:true,status:200,json:async()=>url.endsWith('/leave')?{left:true}:{token:'named-session',playerId:'named-id',status:'active',slot:0,players:[]}};};
 named.name='Nanaimo Ned';await named.join();assert.equal(sentName,'Nanaimo Ned');assert.equal(named.status,'active');named.leave();
 console.log('PASS name prompt before admission, name join payload, named remote rider');
+
+const skinned = new THREE.SkinnedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+const bone = new THREE.Bone();
+skinned.add(bone);
+skinned.bind(new THREE.Skeleton([bone]));
+modelRoot.add(skinned);
+const rigMp = new Multiplayer(scene, player);
+const baseNodes = scene.children.length;
+for (let cycle = 0; cycle < 40; cycle++) {
+  const remote = rigMp._buildRemote('owned'+cycle, 1, 'Rider');
+  rigMp.remotes.set(remote.id, remote);
+  const copy = [...remote.ownedSkeletons][0];
+  assert.ok(copy && copy !== skinned.skeleton);
+  copy.computeBoneTexture();
+  let disposed=0;
+  copy.boneTexture.addEventListener('dispose', () => disposed++);
+  rigMp._remove(remote.id);
+  assert.equal(disposed,1);
+  assert.equal(copy.boneTexture,null);
+  assert.equal(scene.children.length,baseNodes);
+}
+assert.equal(skinned.skeleton.bones[0],bone);
+assert.equal(rigMp.remotes.size,0);
+console.log('PASS forty remote rider rejoins release owned GPU skin textures');

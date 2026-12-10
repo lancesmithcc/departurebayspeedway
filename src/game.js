@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { clamp, lerp, damp, rand, choice, CFG } from './util.js';
 import { buildGates } from './effects.js';
 import { BarThrower } from './nanaimo.js';
+import { RaceAnalytics, liveAnalyticsSend } from './race-analytics.js';
 import { KINDS } from './powerups.js';
 import { loadBoard, qualifies, submit, renderBoard, sanitiseName, NAME_MAX } from './leaderboard.js';
 
@@ -22,6 +23,8 @@ export class Game {
     this.skyWater = skyWater;
     this.audio = audio;
     this.camera = camera;
+    const track = liveAnalyticsSend(typeof window === 'undefined' ? null : window);
+    this.raceAnalytics = track ? new RaceAnalytics(track) : null;
     this.refs = refs; // { buildCollide, corridor, peds, powerups, baptist, apocalypse, zones }
     this.peds = refs.peds || null;
     this.police = refs.police || null;
@@ -444,6 +447,8 @@ export class Game {
 
   // ---------------- state ----------------
   startRide() {
+    clearTimeout(this._introTimer);
+    this._introTimer = null;
     // Leave the finish state before asynchronous admission can yield a frame.
     // Otherwise the finish update reopens the scoreboard while we rejoin.
     this.el.finish.classList.add('hidden');
@@ -484,6 +489,7 @@ export class Game {
     if (this.el.score) this.el.score.textContent = '0';
     if (this.el.trick) this.el.trick.classList.add('hidden');
     this.audio.setMusic(true);
+    if (!this.demo) this.raceAnalytics?.start();
     this.gates.forEach(g => g.passed = false);
     this.effects.rings.forEach(r => { r.hit = false; r.fire.material.color.set(0xff8830); });
     this.splashDone = false;
@@ -497,7 +503,10 @@ export class Game {
     }
     this.setCaption('Rip down Departure Bay Road — watch for traffic!', 4.5);
     this.audio.voice('intro', 0.95, 0.55, 4);
-    setTimeout(() => { if (this.state === 'riding') this.audio.voice('intro2', 0.8, 0.55, 4); }, 4200);
+    this._introTimer = setTimeout(() => {
+      this._introTimer = null;
+      if (this.state === 'riding') this.audio.voice('intro2', 0.8, 0.55, 4);
+    }, 4200);
   }
 
   restart() {
@@ -720,6 +729,7 @@ export class Game {
     if (u > rmp.len * 0.5) {
       // SPLASH finish
       this.state = 'finished';
+      this.raceAnalytics?.finish();
       this.finishT = 0;
       if (!this.splashDone) {
         this.splashDone = true;
@@ -827,6 +837,7 @@ export class Game {
         if (this.player.pos.distanceTo(gate.pos) < 24) {
           gate.passed = true;
           this.nextGate = i + 1;
+          this.raceAnalytics?.checkpoint(i + 1);
           this.audio.checkpoint();
           if (i === this.gates.length - 1) {
             this.setCaption('HIT THE RAMP! SEND IT THROUGH THE RINGS OF FIRE!', 4);
@@ -852,6 +863,7 @@ export class Game {
       });
 
       this.time += dt;
+      this.raceAnalytics?.advance(dt, Math.abs(this.player.v) > 2);
       // ferry horn once near terminal
       if (!this.hornDone && this.player.pos.x > -350 && this.player.pos.z > -80) {
         this.hornDone = true;

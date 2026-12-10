@@ -281,27 +281,23 @@ export class Traffic {
         inst.userData.tintable = part.tintable !== false;
         inst.castShadow = true; inst.receiveShadow = true;
         inst.frustumCulled = false;
+        inst.count = 0;
         inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         scene.add(inst);
         return inst;
       });
-      this.meshes[t.name] = { inst: instances[0], instances, total: t.n };
-      // Each car owns one instance slot for the whole session. Packing active cars
-      // into the front of the buffer meant a car's slot — and therefore its baked
-      // colour — changed whenever another car spawned, which read as flashing.
+      this.meshes[t.name] = { inst: instances[0], instances, total: t.n, rendered: 0 };
+      // The logical vehicle slot never changes. Rendering packs live instances
+      // separately and carries each vehicle's stable paint with it.
       this.cars.push(...Array.from({ length: t.n }, (_, slot) => ({
         type: t.name, active: false, contacts, len: model?.size?.z || t.len, width: model?.size?.x || t.width || 1.95, maxSpeed: t.vmax[1], slot,
       })));
     }
-    this.col = new THREE.Color();
-    // colour belongs to the car, and its slot never moves, so it stays put
+    this.untinted = new THREE.Color(0xffffff);
     for (const car of this.cars) {
-      if (REFERENCE_VEHICLES[car.type]) this.col.set(0xffffff);
-      else if (this.usingModels) this.col.set(choice(CAR_COLORS));
-      else this.col.set(choice(CAR_COLORS));
-      for (const inst of this.meshes[car.type].instances) inst.setColorAt(car.slot, inst.userData.tintable ? this.col : new THREE.Color(0xffffff));
+      car.paint = !REFERENCE_VEHICLES[car.type] ? new THREE.Color(choice(CAR_COLORS)) : this.untinted;
+      for (const inst of this.meshes[car.type].instances) inst.setColorAt(car.slot, inst.userData.tintable ? car.paint : this.untinted);
     }
-    for (const t of TYPES) for (const inst of this.meshes[t.name].instances) inst.instanceColor.needsUpdate = true;
     this.nearMissEvents = [];
   }
 
@@ -569,6 +565,7 @@ export class Traffic {
 
   writeMatrices() {
     const d = this.matrices.dummy;
+    for (const batch of Object.values(this.meshes)) batch.rendered = 0;
     for (const car of this.cars) {
       const m = this.meshes[car.type];
       // Never draw a frame in which a car moved further than it could have driven —
@@ -589,26 +586,26 @@ export class Traffic {
       }
       if (car.active) { car.drawX = car.x; car.drawZ = car.z; }
       else { car.drawX = undefined; }
-      if (car.hideFrames > 0) {
-        car.hideFrames--;
-        d.position.set(0, -500, 0);
-        d.rotation.set(0, 0, 0);
-        d.updateMatrix();
-        for (const inst of m.instances) inst.setMatrixAt(car.slot, d.matrix);
-        continue;
-      }
-      if (car.active) {
-        d.position.set(car.x, car.ySmooth ?? car.y, car.z);
-        if (car.groundQuaternion) d.quaternion.copy(car.groundQuaternion);
-        else d.rotation.set(0, car.headingSmooth ?? car.heading, 0);
-      } else {
-        d.position.set(0, -500, 0);
-        d.rotation.set(0, 0, 0);
-      }
+      const hidden = car.hideFrames > 0;
+      if (hidden) car.hideFrames--;
+      if (!car.active || hidden) { car.drawSlot = -1; continue; }
+      const slot = m.rendered++;
+      car.drawSlot = slot;
+      d.position.set(car.x, car.ySmooth ?? car.y, car.z);
+      if (car.groundQuaternion) d.quaternion.copy(car.groundQuaternion);
+      else d.rotation.set(0, car.headingSmooth ?? car.heading, 0);
       d.updateMatrix();
-      for (const inst of m.instances) inst.setMatrixAt(car.slot, d.matrix);
+      for (const inst of m.instances) {
+        inst.setMatrixAt(slot, d.matrix);
+        inst.setColorAt(slot, inst.userData.tintable ? car.paint : this.untinted);
+      }
     }
-    for (const mesh of Object.values(this.meshes)) for (const inst of mesh.instances) inst.instanceMatrix.needsUpdate = true;
+    for (const mesh of Object.values(this.meshes)) for (const inst of mesh.instances) {
+      inst.count = mesh.rendered;
+      if (!inst.count) continue;
+      inst.instanceMatrix.needsUpdate = true;
+      inst.instanceColor.needsUpdate = true;
+    }
   }
 
   rapture(car) {

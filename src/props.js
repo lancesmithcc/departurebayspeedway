@@ -1,3 +1,4 @@
+import { tileStaticInstances } from './static-instances.js';
 import {pushOffRoad} from './roadside-clearance.js';
 import {buildReferenceSchoolBoard} from './reference-schools.js';
 import { addChurchCharacterDetail } from './church-character-detail.js';
@@ -282,7 +283,8 @@ export function buildTrees(map, terrain, buildingGrid, corridor = null, cedarAss
       P.set(p.x,y-.06,p.z);Q.setFromAxisAngle(up,trand(0,Math.PI*2));S.setScalar(p.h);M.compose(P,Q,S);mesh.setMatrixAt(i,M);trunks.setMatrixAt(i,M);
       treeGrid.insert(p.x,p.z,{x:p.x,z:p.z,r:Math.max(.2,p.h*.012),y});
     }
-    mesh.castShadow=true;mesh.receiveShadow=true;mesh.computeBoundingSphere();trunks.castShadow=true;trunks.receiveShadow=true;trunks.computeBoundingSphere();canopy.add(mesh,trunks);
+    mesh.castShadow=true;mesh.receiveShadow=true;trunks.castShadow=true;trunks.receiveShadow=true;
+    canopy.add(tileStaticInstances(mesh, 120, 'Surveyed '+kind), tileStaticInstances(trunks, 120, 'Surveyed trunks'));
   }
   console.log('CANOPY',JSON.stringify({sourcePeaks:map.canopyTrees?.length||0,placed:measured.length}));
   inst.count = count;
@@ -295,7 +297,9 @@ export function buildTrees(map, terrain, buildingGrid, corridor = null, cedarAss
     cedar.count = cedarCount;
     cedar.instanceMatrix.needsUpdate = true;
   }
-  return { inst, leaf, cedar, canopy, treeGrid, count: count + leafCount + cedarCount + measured.length };
+  return { inst:tileStaticInstances(inst, 160, 'Conifers'), leaf:tileStaticInstances(leaf, 160, 'Broadleaf'),
+    cedar:cedar ? tileStaticInstances(cedar, 120, 'Redcedar') : null,
+    canopy, treeGrid, count: count + leafCount + cedarCount + measured.length };
 }
 
 function pointInPolyCached(pts, x, z) {

@@ -21,14 +21,14 @@ export function multiplayerUI(game){
  const rps=waitingRps(rpsHost);
  const retry=panel.querySelector('[data-retry]'),title=panel.querySelector('h2'),detail=panel.querySelector('p');
  function show(heading,text,canRetry=false){nameForm.hidden=true;game.el.title.classList.add('hidden');panel.hidden=false;title.textContent=heading;detail.textContent=text;retry.hidden=!canRetry;hud.hidden=true;}
- function back(){rps.hide();rps.reset();game.multiplayer.leave();panel.hidden=true;hud.hidden=true;game.state='title';game.keys={};game.player.v=0;game.police?.reset();game.el.hud.classList.add('hidden');game.el.finish.classList.add('hidden');game.el.title.classList.remove('hidden');}
+ function back(){game.raceAnalytics?.leave();rps.hide();rps.reset();game.multiplayer.leave();panel.hidden=true;hud.hidden=true;game.state='title';game.keys={};game.player.v=0;game.police?.reset();game.el.hud.classList.add('hidden');game.el.finish.classList.add('hidden');game.el.title.classList.remove('hidden');}
  panel.querySelector('[data-cancel]').onclick=back;hud.querySelector('button').onclick=back;retry.onclick=()=>game.multiplayer.join();
  return {
   enterName(){rps.hide();show('What do we call ya, bud?','Other riders will see this name above your bike.');nameForm.hidden=false;try{nameInput.value=localStorage.getItem('departure-rider-name')||'';}catch{}nameInput.focus();},
   joining(){rps.hide();rps.reset();show('Joining the ride, bud…','Finding you a spot on Departure Bay Road.');},
   admitted(){rps.hide();panel.hidden=true;hud.hidden=false;game.startRide();},
   waiting(info){show('Wait your turn, punk.','Only 7 at a time on this biotch. You’re '+(info.queuePosition?`#${info.queuePosition} in line.`:'in line.')+' We’ll start your ride when a spot opens.');rps.show();},
-  disconnected(){rps.hide();game.state='title';game.keys={};game.player.v=0;game.el.hud.classList.add('hidden');show('Lost the connection, bud.','Your ride is paused. Rejoin to get back on the road.',true);},
+  disconnected(){game.raceAnalytics?.leave();rps.hide();game.state='title';game.keys={};game.player.v=0;game.el.hud.classList.add('hidden');show('Lost the connection, bud.','Your ride is paused. Rejoin to get back on the road.',true);},
   update(room){if(room.status==='joining'&&panel.hidden)this.joining();hud.hidden=room.status!=='active';if(!hud.hidden){hud.querySelector('span').textContent=`${room.online} / 7 riders online · You: ${room.name||PLAYER_COLOR_NAMES[room.slot]||'Rider'}`;hud.style.borderLeft=`4px solid ${PLAYER_COLORS[room.slot]||'#fff'}`;}}
  };
 }

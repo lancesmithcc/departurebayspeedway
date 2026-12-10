@@ -45,6 +45,10 @@ export function buildSkyWater(scene, renderer, opts = {}) {
   skyScene.add(sky2);
   const envRT = pmrem.fromScene(skyScene);
   scene.environment = envRT.texture;
+  // Only the output remains live. Release the temporary sky and PMREM scratch buffers.
+  pmrem.dispose();
+  sky2.geometry.dispose();
+  sky2.material.dispose();
   // The Sky's radiance is enormous; at full strength it floods every material with
   // ambient and washes greens out to pale mint. Keep it as a subtle fill.
   scene.environmentIntensity = 0.45;
@@ -98,6 +102,16 @@ export function buildSkyWater(scene, renderer, opts = {}) {
     distortionScale: 2.4,
     fog: true,
   });
+  // Water's off-screen reflection renders the world again. Reuse the last
+  // reflection between roughly 16 Hz updates; the water surface still animates each frame.
+  const renderReflection = water.onBeforeRender;
+  let lastReflection = -Infinity;
+  water.onBeforeRender = function (...args) {
+    const now = performance.now();
+    if (now - lastReflection < 58) return;
+    lastReflection = now;
+    renderReflection.apply(this, args);
+  };
   water.rotation.x = -Math.PI / 2;
   water.position.y = 0.42;
   water.material.uniforms.size.value = 3.4;
