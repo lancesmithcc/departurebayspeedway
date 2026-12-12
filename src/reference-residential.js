@@ -5,6 +5,9 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 const HOUSE_TYPES = new Set(['house','detached','semidetached_house','yes','residential']);
 const SOURCES = ['t01m05.0s_00651.jpg','t01m35.0s_00951.jpg','t02m35.0s_01551.jpg'];
+// Matched by the Neyland street blade and the southeast corner footprint.
+const NEYLAND_CORNER = 14465;
+const NEYLAND_FRAME = 't02m12.0s_01321.jpg';
 const PALETTE = [0xc4c6bd,0xb1b7ad,0xc6bead,0x9dadac,0xc9c9bd,0xbdb4a3];
 
 export function buildReferenceResidential(map,corridor,terrain,keepClear=[]) {
@@ -53,7 +56,9 @@ export function buildReferenceResidential(map,corridor,terrain,keepClear=[]) {
       edges.push({a,len,tx,tz,nx,nz,angle:Math.atan2(-tz,tx),p});
     }
     if(!edges.length)continue;
-    const front=edges.reduce((a,q)=>q.len>a.len?q:a),color=PALETTE[Math.abs(b.cityId??Math.round(cx+cz))%PALETTE.length];
+    const front=edges.reduce((a,q)=>q.len>a.len?q:a);
+    const neyland=b.cityId===NEYLAND_CORNER;
+    const color=neyland?0xaeb8b4:PALETTE[Math.abs(b.cityId??Math.round(cx+cz))%PALETTE.length];
     let windows=0;
     for(const e of edges) {
       const {a,len,tx,tz,nx,nz,angle}=e;
@@ -68,6 +73,21 @@ export function buildReferenceResidential(map,corridor,terrain,keepClear=[]) {
       at('shadow',len+.12,.045,.25,len/2,top-.145,.14);
       // White gutters and corner downpipes, common in the supplied bungalow views.
       at('trim',.055,top-.28,.065,len-.11,(top-.28)/2,.185);
+      if(neyland && e===front){
+        // Long low window and off-centre recessed entrance visible from the junction.
+        // Flat, light outer frame with a dark picture window instead of repeating bays.
+        const u=len*.68, w=Math.min(2.7,len*.36), y=Math.min(1.86,top*.59);
+        at('trim',w+.15,1.41,.075,u,y,.085);
+        at('glass',w,1.24,.036,u,y,.138);
+        at('trim',.046,1.20,.036,u-w*.24,y,.162);
+        at('trim',.046,1.20,.036,u+w*.24,y,.162);
+        at('shadow',1.39,2.22,.06,len*.26,1.14,.088);
+        at('door',.93,2.08,.043,len*.26,1.10,.125);
+        at('trim',1.55,.13,.31,len*.26,2.27,.14);
+        at('concrete',1.55,.16,.37,len*.26,.12,.14);
+        windows++;
+        continue;
+      }
       const floors=Math.max(1,Math.round(top/2.8)),floorH=top/floors;
       const bays=Math.max(1,Math.floor((len-.8)/3.25)),pitch=(len-.8)/bays;
       const doorBay=edges.length&&e===front?Math.min(bays-1,Math.floor(bays*.28)):-1;
@@ -94,7 +114,7 @@ export function buildReferenceResidential(map,corridor,terrain,keepClear=[]) {
         windows++;
       }
     }
-    details.push({cityId:b.cityId??null,station:Math.round(pr.s),side:Math.sign(pr.lat),faces:edges.length,windows,footprintArea:Math.round(footprintArea)});
+    details.push({cityId:b.cityId??null,station:Math.round(pr.s),side:Math.sign(pr.lat),faces:edges.length,windows,footprintArea:Math.round(footprintArea),...(neyland?{sourceFrame:NEYLAND_FRAME}:{})});
   }
   for(const [key,geos] of Object.entries(parts))if(geos.length){
     const mesh=new THREE.Mesh(mergeGeometries(geos,false),materials[key]);mesh.name=`Residential ${key}`;mesh.castShadow=true;mesh.receiveShadow=true;group.add(mesh);geos.forEach(g=>g.dispose());

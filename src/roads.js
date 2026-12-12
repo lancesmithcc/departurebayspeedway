@@ -258,15 +258,43 @@ export function buildRoads(map, terrain) {
   }
 
   const group = new THREE.Group();
+  // A single artistic headlamp pool on the existing road and paint shaders.
+  // No point/spot light, shadow maps, additional meshes, or extra render pass.
+  // Geometry is already in world metre coordinates.
+  const beam={value:new THREE.Vector3(0,0,0)}, beamDirection={value:new THREE.Vector2(0,-1)};
+  const headlampMaterial=mat=>{
+    mat.onBeforeCompile=shader=>{
+      shader.uniforms.scrogBeam=beam;shader.uniforms.scrogBeamDir=beamDirection;
+      shader.vertexShader='varying vec2 scrogRoadXZ;\n'+shader.vertexShader.replace(
+        '#include <begin_vertex>','#include <begin_vertex>\nscrogRoadXZ=position.xz;');
+      shader.fragmentShader='varying vec2 scrogRoadXZ;\nuniform vec3 scrogBeam;\nuniform vec2 scrogBeamDir;\n'+shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        if(scrogBeam.z>0.001) {
+          vec2 d=scrogRoadXZ-scrogBeam.xy;
+          float ahead=dot(d,scrogBeamDir);
+          float side=abs(d.x*scrogBeamDir.y-d.y*scrogBeamDir.x);
+          float spread=max(0.0,ahead);
+          float pool=smoothstep(-1.0,5.0,ahead)*(1.0-smoothstep(28.0,62.0,ahead))
+            *(1.0-smoothstep(0.7+spread*0.035,1.6+spread*0.12,side));
+          totalEmissiveRadiance+=diffuseColor.rgb*vec3(1.0,0.88,0.70)*(scrogBeam.z*pool);
+        }`);
+    };
+    mat.customProgramCacheKey=()=> 'scrog-road-headlamp-v1';
+    return mat;
+  };
+  group.userData.setNightBeam=(x,z,heading,strength)=>{
+    beam.value.set(x,z,strength);
+    beamDirection.value.set(-Math.sin(heading),-Math.cos(heading));
+  };
   const asphaltMat = new THREE.MeshStandardMaterial({ map: TEX.asphalt, bumpMap: TEX.asphalt, bumpScale: 0.025, roughness: 0.91, metalness: 0 });
   const merged = mergeGeometries(roadGeos, false);
-  const roadMesh = new THREE.Mesh(merged, asphaltMat);
+  const roadMesh = new THREE.Mesh(merged, headlampMaterial(asphaltMat));
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
 
   if (markGeos.length) {
     const markMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-    const mm = new THREE.Mesh(mergeGeometries(markGeos, false), markMat);
+    const mm = new THREE.Mesh(mergeGeometries(markGeos, false), headlampMaterial(markMat));
     group.add(mm);
   }
   return group;

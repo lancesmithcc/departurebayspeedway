@@ -28,6 +28,7 @@ const HELL = {
   envIntensity: 0.16,
   waterColor: 0x3d0a0a,
   waterSun: 0xff6a2a,
+  waterReflectionFloor: .035,
 };
 
 export class Apocalypse {
@@ -84,6 +85,7 @@ export class Apocalypse {
     const wu = sky.water.material.uniforms;
     if (wu.waterColor) { mix(n.waterColor, h.waterColor, this._a); wu.waterColor.value.copy(this._a); }
     if (wu.sunColor) { mix(n.waterSun, h.waterSun, this._a); wu.sunColor.value.copy(this._a); }
+    if(wu.scrogReflectionFloor)wu.scrogReflectionFloor.value=n.waterReflectionFloor+(h.waterReflectionFloor-n.waterReflectionFloor)*t;
   }
 
   // ---- fire out of the sky ----
@@ -166,12 +168,14 @@ export class Apocalypse {
     }
   }
 
-  update(dt, camPos) {
+  update(dt, camPos, daylightChanged = false) {
     const want = this.on ? 1 : 0;
     if (this.t !== want) {
       // in over ~1.6 s, out over ~2.5 s: the world burns faster than it heals
       const rate = this.on ? 0.62 : 0.4;
       this.t = clamp(this.t + Math.sign(want - this.t) * rate * dt, 0, 1);
+      this.applyPalette();
+    } else if(daylightChanged) {
       this.applyPalette();
     }
     if (this.t <= 0) {

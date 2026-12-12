@@ -1,3 +1,4 @@
+import {BAPTIST_LAWN} from './reference-baptist.js';
 import {Multiplayer} from './multiplayer.js';
 import {multiplayerUI} from './multiplayer-ui.js';
 import {buildSculptedVehicleKit} from './sculpted-vehicles.js';
@@ -113,7 +114,7 @@ async function boot() {
   const terrain = new Terrain(map);
 
   // ---- sky / water / lights ----
-  const skyWater = buildSkyWater(scene, renderer, { shadowMapSize: touch ? 1024 : 2048 });
+  const skyWater = buildSkyWater(scene, renderer, { shadowMapSize: touch ? 1024 : 2048, touch, coastDistance:(x,z)=>terrain.seaSignedDist(x,z) });
 
   // ---- effects (ramp + rings) ----
   const effects = new Effects(scene, terrain, map);
@@ -140,31 +141,17 @@ async function boot() {
   const bapPr = corridor.projectExact(BAPTIST[0], BAPTIST[1]);
   const bapI = bapPr.i;
   const bapSide = Math.sign(bapPr.lat) || 1;
-  // The lawn is worked out up front so neither a house nor a fir ends up in the middle
-  // of the bouncy castles. buildBaptistChurch() re-derives the same geometry from the
-  // same anchor.
+  // Flatten only the fictional event lawn, not the mapped church footprint.
   const [bapNx, bapNz] = corridor.normalAt(bapI);
-  const bapOut = corridor.hw[bapI] + 58;
+  const [bapTx, bapTz] = corridor.tan[bapI];
   const bapAnchor = corridor.pts[bapI];
+  const bapOut = (corridor.hw[bapI] + BAPTIST_LAWN.out) * bapSide;
   const bapLawn = {
-    x: bapAnchor[0] + bapNx * bapSide * bapOut,
-    z: bapAnchor[1] + bapNz * bapSide * bapOut,
-    r: 54,
+    x: bapAnchor[0] + bapTx*BAPTIST_LAWN.along + bapNx*bapOut,
+    z: bapAnchor[1] + bapTz*BAPTIST_LAWN.along + bapNz*bapOut,
+    r: BAPTIST_LAWN.radius + 1,
   };
-  // The lawn is a flat disc laid over what is, in the real world, a hillside falling
-  // 6 m across it. Drawn straight onto the natural slope it floats clear of the ground
-  // on the seaward side and buries itself on the inland side, and the congregation
-  // standing on it does the same. Grade the terrain first — a church levels its lawn
-  // before it puts bouncy castles on it — and everything that stands there agrees.
-  // buildBaptistChurch() puts the lawn at (along 6, out hw+62); the pad has to sit on
-  // that, not on the slightly different keep-clear circle above, or the graded edge
-  // cuts across the disc.
-  const bapTan = corridor.tan[bapI];
-  const bapPad = {
-    x: bapAnchor[0] + bapTan[0] * 6 + bapNx * bapSide * (corridor.hw[bapI] + 62),
-    z: bapAnchor[1] + bapTan[1] * 6 + bapNz * bapSide * (corridor.hw[bapI] + 62),
-    r: 34, feather: 22,
-  };
+  const bapPad = {...bapLawn, feather:9};
   bapPad.y = terrain.groundHeight(bapPad.x, bapPad.z);
   terrain.addPad(bapPad);
 
@@ -172,14 +159,15 @@ async function boot() {
   // Built here rather than up with the sky: buildMesh() bakes the grading above into
   // the triangles, and meshHeight() reads that cache back for everything that walks.
   scene.add(terrain.buildMesh());
-  scene.add(buildRoads(map, terrain));
+  const roads=buildRoads(map, terrain);
+  scene.add(roads);
 
   // Departure Bay Elementary, down where the road flattens toward the bay
   const DB_SCHOOL = [-966.58, -1270.75];
 
   const buildings = buildBuildings(map, terrain,
     [map.circleK, map.fuelStation && map.fuelStation.p, map.sevenEleven && map.sevenEleven.p,
-      [-2360, -1410], DB_SCHOOL, [bapLawn.x, bapLawn.z]].filter(Boolean), corridor);
+      [-2360, -1410], DB_SCHOOL].filter(Boolean), corridor);
   console.log(`mapped building footprints: ${buildings.count}`);
   scene.add(buildings.group);
   // The cedar is 21k triangles as authored — far too heavy to instance by the
@@ -210,7 +198,16 @@ async function boot() {
   scene.add(trees.leaf);
   scene.add(trees.canopy);
   if (trees.cedar) scene.add(trees.cedar);
-  scene.add(buildStreetlights(corridor, terrain));
+  const streetlights=buildStreetlights(corridor, terrain);
+  scene.add(streetlights);
+  const nightLenses=streetlights.getObjectByName('Night streetlight lenses');
+  let nightAmount=0;
+  const refreshStreetlights=()=>{
+    const solar=skyWater.solarState();
+    if(nightLenses)nightLenses.visible=solar.elevation<1;
+    nightAmount=Math.max(0,1-solar.sky*1.5);
+  };
+  refreshStreetlights();
   scene.add(buildStreetscape(map, corridor, terrain, keepClear));
   scene.add(buildPiers(map, terrain));
   // Wellington Secondary School at its real coordinates (Wildcats sign faces the road)
@@ -233,7 +230,7 @@ async function boot() {
 
   // Departure Bay Baptist — lawn party in full swing on the water side, roughly half
   // way down the hill where the road opens out toward the bay
-  const baptist = buildBaptistChurch(corridor, terrain, BAPTIST, { pedKit });
+  const baptist = buildBaptistChurch(corridor, terrain, BAPTIST, { pedKit, mappedHall: buildings.group.children.some(o => o.userData.referenceBaptist) });
   scene.add(baptist.group);
   // the rail lets go over the church lawn — hitting a bouncy castle is the point
   corridor.addOpenZone(baptist.entry.x, baptist.entry.z, baptist.entry.r);
@@ -243,7 +240,7 @@ async function boot() {
   scene.add(buildJunctionSigns(map, corridor, terrain));
   scene.add(buildTrafficFurniture(map, corridor, terrain));
 
-  // 7-Eleven — real Departure Bay branch, on the water side at the finish
+  // 7-Eleven — mapped location opposite the beach portal.
   if (map.sevenEleven) {
     const pr = corridor.projectExact(map.sevenEleven.p[0], map.sevenEleven.p[1]);
     const tan = corridor.tan[pr.i];
@@ -527,9 +524,11 @@ async function boot() {
         camera.position.set(qaCameraTarget.x + qaCameraTarget.dx, qaCameraTarget.y + qaCameraTarget.h, qaCameraTarget.z + qaCameraTarget.dz);
         camera.lookAt(qaCameraTarget.x, qaCameraTarget.y, qaCameraTarget.z);
       }
-      skyWater.update(dt, camera.position);
+      const daylightChanged=skyWater.update(dt, camera.position);
+      if(daylightChanged)refreshStreetlights();
+      if(nightAmount>0 || daylightChanged)roads.userData.setNightBeam(player.pos.x,player.pos.z,player.heading,nightAmount*1.9);
       // the sky's own colour, and whatever is falling out of it
-      apocalypse.update(dt, camera.position);
+      apocalypse.update(dt, camera.position,daylightChanged);
       // departing ferry drifts
       if (baptist.animate) baptist.animate(t, dt);
       ferry2.position.x += 3.4 * dt;
@@ -540,7 +539,7 @@ async function boot() {
       bloom.strength = coffeeVision ? 0.48 : 0.26;
       bloom.radius = coffeeVision ? 0.65 : 0.5;
       bloom.threshold = coffeeVision ? 0.72 : 0.86;
-      if (now - lastShadow >= 46) {
+      if (skyWater.sun.castShadow && (daylightChanged || now - lastShadow >= 46)) {
         renderer.shadowMap.needsUpdate = true;
         lastShadow = now;
       }

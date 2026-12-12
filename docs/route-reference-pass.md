@@ -51,3 +51,6 @@ rider and character lifecycle checks also pass. Browser route simulation complet
 material; shared pickup geometry/pools remain intact.
 
 Changes are local only. Public release remains 5e9d398.
+
+See [building-by-building references](building-matching.md) for the newer
+Neyland Road and Bay Street updates.

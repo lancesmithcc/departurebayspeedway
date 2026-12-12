@@ -1,3 +1,4 @@
+import {REFERENCE_BAPTIST_NAME, buildReferenceBaptist} from './reference-baptist.js';
 import {UPPER_BUILDING_IDS,buildReferenceUpperBuilding} from './reference-upper-street.js';
 import {SCHOOL_IDS,buildReferenceSchool} from './reference-schools.js';
 import {REFERENCE_LOWER_NAMES,buildReferenceLowerBuilding} from './reference-lower-street.js';
@@ -81,18 +82,24 @@ function customFoundation(pts,gy,terrain){
   m.name='Terrain-contact foundation';m.castShadow=m.receiveShadow=true;parts.forEach(g=>g.dispose());return m;
 }
 
-export function buildBuildings(map, terrain, skipNear = [], corridor = null) {
+// One conservative, static detail tier: the rider is confined to the road and
+// its small gameplay zones. Keep all mapped mass and collision data, but spend
+// architectural trim, material sampling and shadows only on the visible frontage.
+export function buildBuildings(map, terrain, skipNear = [], corridor = null, { detailDistance = 125 } = {}) {
   const SEC = 4;
   const W = CFG.world;
   const sectors = [];
-  for (let i = 0; i < SEC * SEC; i++) sectors.push({ houseWalls: [], commWalls: [], roofs: [], trim: [] });
+  for (let i = 0; i < SEC * SEC; i++) sectors.push({ houseWalls: [], commWalls: [], roofs: [], trim: [], backdrop: [] });
   const sw = (W.terrainMaxX - W.terrainMinX) / SEC, sh = (W.terrainMaxZ - W.terrainMinZ) / SEC;
 
+  const sampleAllowance = corridor ? corridor.pts.reduce((d,p,i,a) =>
+    i ? Math.max(d,Math.hypot(p[0]-a[i-1][0],p[1]-a[i-1][1])) : d, 0) : 0;
   const buildingGrid = new Grid(24);
   const wallColor = new THREE.Color();
   const roofColor = new THREE.Color();
   let placed = 0;
   const authored=[];
+  let backdropCount = 0;
 
   // Some OSM footprints (the mall canopy at the start, a few carports) reach out over
   // the carriageway. Push any vertex that lands inside the driving corridor back to
@@ -152,7 +159,8 @@ export function buildBuildings(map, terrain, skipNear = [], corridor = null) {
   };
 
   for (const b of map.buildings) {
-    const customBuilder=b.cityId===REFERENCE_APARTMENT_ID?buildReferenceApartment:
+    const customBuilder=b.n===REFERENCE_BAPTIST_NAME?buildReferenceBaptist:
+      b.cityId===REFERENCE_APARTMENT_ID?buildReferenceApartment:
       UPPER_BUILDING_IDS.has(b.cityId)?buildReferenceUpperBuilding:
       SCHOOL_IDS.includes(b.cityId)?buildReferenceSchool:
       REFERENCE_LOWER_NAMES.includes(b.n)?buildReferenceLowerBuilding:null;
@@ -165,12 +173,18 @@ export function buildBuildings(map, terrain, skipNear = [], corridor = null) {
     const gy = terrain.meshHeight(cx, cz) ?? terrain.groundHeight(cx, cz);
     if(customBuilder && corridor){
       const model=customBuilder(b,terrain,corridor);
-      if(!SCHOOL_IDS.includes(b.cityId)){const base=customFoundation(b.p,gy,terrain);if(base)model.add(base);}
+      if(!SCHOOL_IDS.includes(b.cityId)&&b.n!==REFERENCE_BAPTIST_NAME){const base=customFoundation(b.p,gy,terrain);if(base)model.add(base);}
       authored.push(model);
       const xs=pts.map(p=>p[0]),zs=pts.map(p=>p[1]);
       buildingGrid.insertAABB(Math.min(...xs),Math.min(...zs),Math.max(...xs),Math.max(...zs),{pts,x0:Math.min(...xs),x1:Math.max(...xs),z0:Math.min(...zs),z1:Math.max(...zs),h:model.userData.roofParts?Math.max(...model.userData.roofParts.map(p=>p.h)):b.h,gy});
       placed++;continue;
     }
+    // projectExact samples the centreline; subtract footprint radius and the
+    // maximum sample interval (conservative even at a long straight segment).
+    // Named landmarks stay full-detail regardless of distance.
+    const radius = pts.reduce((r, [x,z]) => Math.max(r, Math.hypot(x-cx,z-cz)), 0);
+    const far = corridor && !b.n && corridor.projectExact(cx,cz).dist - radius - sampleAllowance > detailDistance;
+    if (far) backdropCount++;
     const random = buildingRandom(cx, cz);
     const pick = values => values[Math.floor(random() * values.length) % values.length];
     // OSM uses building=yes for many shops. Named footprints are landmarks or
@@ -241,7 +255,7 @@ export function buildBuildings(map, terrain, skipNear = [], corridor = null) {
     wallGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     wallGeo.setIndex(idx);
-    (isHouse ? sector.houseWalls : sector.commWalls).push(wallGeo);
+    (far ? sector.backdrop : isHouse ? sector.houseWalls : sector.commWalls).push(wallGeo);
 
     // ---- roof ----
     const rp = [], rn = [], rc = [], ri = [];
@@ -289,8 +303,10 @@ export function buildBuildings(map, terrain, skipNear = [], corridor = null) {
       roofGeo.setAttribute('color', new THREE.Float32BufferAttribute(rc, 3));
       roofGeo.setAttribute('uv', new THREE.Float32BufferAttribute(ruv, 2));
       roofGeo.setIndex(ri);
-      sector.roofs.push(roofGeo);
+      (far ? sector.backdrop : sector.roofs).push(roofGeo);
 
+      // Far silhouettes retain their pitched roof, not costly trim and chimneys.
+      if (!far) {
       // fascia board under the eaves + an occasional chimney: breaks the plain box
       const fascia = new THREE.BoxGeometry(spanU + ov * 2, 0.22, spanV + ov * 2);
       fascia.rotateY(Math.atan2(-uz, ux));
@@ -304,6 +320,7 @@ export function buildBuildings(map, terrain, skipNear = [], corridor = null) {
         tintGeo(chim, 0.55, 0.5, 0.47);
         sector.trim.push(chim);
       }
+      }
     } else {
       const shape = new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], -p[1])));
       const cap = new THREE.ShapeGeometry(shape);
@@ -311,16 +328,16 @@ export function buildBuildings(map, terrain, skipNear = [], corridor = null) {
       cap.translate(0, gy + b.h + 0.02, 0);
       if (wantsPitched) {
         tintGeo(cap, roofColor.r, roofColor.g, roofColor.b);
-        sector.roofs.push(cap);
+        (far ? sector.backdrop : sector.roofs).push(cap);
       } else {
         // flat commercial roofs read as tar/gravel membrane, not house shingles
         const g0 = 0.34 + random() * 0.1;
         tintGeo(cap, g0, g0 * 1.02, g0 * 1.04);
-        sector.trim.push(cap);
+        (far ? sector.backdrop : sector.trim).push(cap);
       }
 
       // parapet: a low wall ringing the roof edge, so the top isn't a bare slab
-      if (!wantsPitched) {
+      if (!wantsPitched && !far) {
       const pPos = [], pNorm = [], pUv = [], pCol = [], pIdx = [];
       let pv = 0;
       const pTop = gy + b.h + 0.85, pBot = gy + b.h - 0.15;
@@ -374,21 +391,35 @@ export function buildBuildings(map, terrain, skipNear = [], corridor = null) {
   const commMat = new THREE.MeshStandardMaterial({ map: TEX.facade, vertexColors: true, roughness: 0.75, metalness: 0.08, side: THREE.DoubleSide });
   const roofMat = new THREE.MeshStandardMaterial({ map: TEX.shingle, vertexColors: true, roughness: 0.95, metalness: 0.02, side: THREE.DoubleSide });
   const trimMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0.05, side: THREE.DoubleSide });
+  const backdropMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
   const group = new THREE.Group();
   authored.forEach(model=>group.add(model));
-  const addMesh = (geos, mat) => {
+  const addMesh = (geos, mat, backdrop = false) => {
     if (!geos.length) return;
-    const m = new THREE.Mesh(mergeGeometries(geos.map(uniform), false), mat);
-    m.castShadow = true; m.receiveShadow = true;
+    // The existing cap and wall geometries may be nonindexed/indexed respectively.
+    // Normalize to indexed geometry so the shared backdrop batch is always valid.
+    const prepared = geos.map(g => {
+      uniform(g);
+      if (!g.index) g.setIndex(Array.from({length:g.attributes.position.count},(_,i)=>i));
+      return g;
+    });
+    const merged = mergeGeometries(prepared, false);
+    if (!merged) throw new Error('Building batch merge failed');
+    const m = new THREE.Mesh(merged, mat);
+    m.castShadow = !backdrop; m.receiveShadow = !backdrop;
+    if (backdrop) m.name = 'Mapped distant building silhouettes';
     group.add(m);
+    for (const g of prepared) g.dispose();
   };
   for (const s of sectors) {
     addMesh(s.houseWalls, houseMat);
     addMesh(s.commWalls, commMat);
     addMesh(s.roofs, roofMat);
     addMesh(s.trim, trimMat);
+    addMesh(s.backdrop, backdropMat, true);
   }
-  return { group, buildingGrid, count: placed };
+  if (!backdropCount) backdropMat.dispose();
+  return { group, buildingGrid, count: placed, backdropCount };
 }
 
 // resolve building collision for a point: returns push-out vector or null

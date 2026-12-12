@@ -200,25 +200,51 @@ export function buildTextures() {
     g.putImageData(img, 0, 0);
   }, { srgb: false });
 
-  // ---- sky gradient (zenith -> horizon), used on a background dome ----
-  TEX.skyGradient = canvasTex(64, 512, (g, w, h) => {
+  // Broken coastal cloud is painted into the existing sky dome, rather than
+  // rendered as volumetric clouds or another expensive pass. The wrapped noise
+  // makes the visible horizon continuous and the 2D atlas is built only once.
+  TEX.skyGradient = canvasTex(1024, 512, (g, w, h) => {
     const grad = g.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0.00, '#2d6ba8');
-    grad.addColorStop(0.35, '#5f97c6');
-    grad.addColorStop(0.68, '#a8c6d8');
-    grad.addColorStop(0.88, '#d6e2e8');
-    grad.addColorStop(1.00, '#e6eef2');
+    grad.addColorStop(0.00, '#466982');
+    grad.addColorStop(0.30, '#819baa');
+    grad.addColorStop(0.50, '#b9c8ce');
+    grad.addColorStop(0.68, '#cad3d4');
+    grad.addColorStop(1.00, '#e2e6e5');
     g.fillStyle = grad; g.fillRect(0, 0, w, h);
+    const img=g.getImageData(0,0,w,h), d=img.data;
+    const smooth=t=>t*t*(3-2*t);
+    for(let y=0;y<h;y++){
+      // Cloud bands approach the horizon. Fade at both poles, where
+      // equirectangular sampling pinches the repeating cloud pattern.
+      const v=y/(h-1);
+      const band=smooth(clamp(v/.10,0,1))*smooth(clamp((.58-v)/.14,0,1));
+      if(band<=0)continue;
+      for(let x=0;x<w;x++){
+        const u=x/(w-1), mix=smooth(u), i=(y*w+x)*4;
+        const wrap=(scaleX,scaleY,offset)=> {
+          const l=fbm(u*scaleX+offset,v*scaleY,3);
+          const r=fbm((u-1)*scaleX+offset,v*scaleY,3);
+          return l*(1-mix)+r*mix;
+        };
+        const broad=wrap(9,17,21), detail=wrap(30,50,63);
+        const density=smooth(clamp((broad+.28*detail-.37)*2.45,0,1))*band;
+        const light=clamp(190+47*broad+17*detail,190,245);
+        d[i]=d[i]*(1-density)+(light-4)*density;
+        d[i+1]=d[i+1]*(1-density)+light*density;
+        d[i+2]=d[i+2]*(1-density)+(light+4)*density;
+      }
+    }
+    g.putImageData(img,0,0);
   }, { repeat: false });
 
   // ---- cloud sheet (soft PNW overcast, alpha over the sky dome) ----
-  TEX.clouds = canvasTex(1024, 1024, (g, w, h) => {
+  TEX.clouds = canvasTex(512, 512, (g, w, h) => {
     const img = g.createImageData(w, h), d = img.data;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         // two octave bands: broad sheet plus torn edges
-        const broad = fbm(x * 0.006, y * 0.006, 4);
-        const detail = fbm(x * 0.02 + 21, y * 0.02 + 9, 4);
+        const broad = fbm(x * 0.012, y * 0.012, 4);
+        const detail = fbm(x * 0.04 + 21, y * 0.04 + 9, 4);
         // sparse broken cloud, not an overcast lid: most of the dome stays clear
         let a = clamp((broad * 0.95 + detail * 0.5 - 0.86) * 3.4, 0, 1);
         a *= 0.9;
@@ -357,13 +383,37 @@ export function buildTextures() {
   };
   TEX.sevenMark = sevenMark;
 
-  TEX.sevenEleven = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
-    sevenMark(g, 256, 240, 1.35);
-    g.fillStyle = '#00703c'; g.fillRect(0, h - 54, w, 54);
-    g.fillStyle = '#ffffff';
-    g.font = '800 34px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText('OPEN 24 HOURS', 256, h - 27);
+  // Original vector reconstruction of the 04:40 frame. Preserve the sign's
+  // observed red/white Petro-Canada panel, bank strip and lower liquor label,
+  // without copying the video pixels or presenting an old fuel price as live.
+  TEX.beachFuelPylon = canvasTex(512, 256, (g, w, h) => {
+    g.fillStyle = '#303436'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#efeee8'; g.fillRect(5, 5, 249, 162);
+    g.fillRect(259, 5, 248, 162);
+    // 7-Eleven's red and orange numeral, on the actual white sign face.
+    g.fillStyle = '#e34a32'; g.beginPath();
+    g.moveTo(65, 25); g.lineTo(153, 25); g.lineTo(132, 50);
+    g.lineTo(65, 50); g.closePath(); g.fill();
+    g.fillStyle = '#ae242b'; g.beginPath();
+    g.moveTo(153,25); g.lineTo(176,25); g.lineTo(152,62);
+    g.lineTo(139,88); g.lineTo(110,88); g.lineTo(128,52);
+    g.closePath(); g.fill(); g.fillRect(102,124,29,32);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#235a45'; g.font = '900 32px Arial, sans-serif';
+    g.fillText('ELEVEN',129,102);
+    g.fillStyle = '#b5212b'; g.fillRect(259,5,248,122);
+    leaf(g,383,65,60,'#efeee8');
+    g.fillStyle = '#252829'; g.font = '900 25px Arial, sans-serif';
+    g.fillText('PETRO-CANADA',383,145);
+    g.fillStyle = '#e9e6df'; g.fillRect(5,173,249,38);
+    g.fillStyle = '#873b40'; g.font = '700 22px Arial, sans-serif';
+    g.fillText('Scotiabank',129,192);
+    g.fillStyle = '#191c1c'; g.fillRect(259,173,248,38);
+    g.fillStyle = '#ce5145'; g.font = '700 30px monospace';
+    g.fillText('— — —',383,192);
+    g.fillStyle = '#e9e6df'; g.fillRect(275,217,218,34);
+    g.fillStyle = '#303436'; g.font = '700 18px Arial, sans-serif';
+    g.fillText('MID ISLAND LIQUOR',384,234);
   }, { repeat: false });
 
   // wide fascia band for the storefront parapet

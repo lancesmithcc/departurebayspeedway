@@ -1,4 +1,5 @@
-import { tileStaticInstances } from './static-instances.js';
+import {BAPTIST_LAWN, baptistApronAlong} from './reference-baptist.js';
+import { tileStaticInstances, tileRouteDetailInstances } from './static-instances.js';
 import {pushOffRoad} from './roadside-clearance.js';
 import {buildReferenceSchoolBoard} from './reference-schools.js';
 import { addChurchCharacterDetail } from './church-character-detail.js';
@@ -297,7 +298,36 @@ export function buildTrees(map, terrain, buildingGrid, corridor = null, cedarAss
     cedar.count = cedarCount;
     cedar.instanceMatrix.needsUpdate = true;
   }
-  return { inst:tileStaticInstances(inst, 160, 'Conifers'), leaf:tileStaticInstances(leaf, 160, 'Broadleaf'),
+  // Preserve the planted and mapped locations, height, crown bounds and collision
+  // records. Beyond the race frontage, cheaper real 3D silhouettes (not camera-
+  // facing cards) keep the coastal skyline continuous, even from the beach.
+  const backdropTree=(source,kind,label)=>{
+    if(!corridor)return tileStaticInstances(source,160,label);
+    const geo=kind==='conifer'?firGeometry():broadleafGeometry();
+    source.geometry.computeBoundingBox();geo.computeBoundingBox();
+    const a=source.geometry.boundingBox,b=geo.boundingBox;
+    const size=a.getSize(new THREE.Vector3()),old=b.getSize(new THREE.Vector3());
+    geo.translate(-b.getCenter(new THREE.Vector3()).x,-b.min.y,-b.getCenter(new THREE.Vector3()).z);
+    geo.scale(size.x/Math.max(old.x,.001),size.y/Math.max(old.y,.001),size.z/Math.max(old.z,.001));
+    const center=a.getCenter(new THREE.Vector3());geo.translate(center.x,a.min.y,center.z);
+    // The same dark local foliage palette used on the authored frontage.
+    const fol=new THREE.Color(kind==='conifer'?'#274b2d':'#3f6535');
+    const bark=new THREE.Color('#594332');
+    const col=geo.attributes.color,pos=geo.attributes.position;
+    for(let i=0;i<col.count;i++){
+      const c=pos.getY(i)<a.min.y+size.y*.30?bark:fol;
+      col.setXYZ(i,c.r,c.g,c.b);
+    }
+    const m=new THREE.MeshLambertMaterial({vertexColors:true});
+    // 165 m includes the full corridor, survey canopy and beach approach; a
+    // generous 20 m margin keeps large crowns and gaps between route samples.
+    const triangles=g=>(g.index?.count??g.attributes.position.count)/3;
+    const cheaper=triangles(geo)<triangles(source.geometry)?geo:source.geometry;
+    if(cheaper!==geo)geo.dispose();
+    return tileRouteDetailInstances(source,160,label,
+      (x,z)=>corridor.projectExact(x,z).dist>185,cheaper,m);
+  };
+  return { inst:backdropTree(inst,'conifer','Conifers'), leaf:backdropTree(leaf,'broadleaf','Broadleaf'),
     cedar:cedar ? tileStaticInstances(cedar, 120, 'Redcedar') : null,
     canopy, treeGrid, count: count + leafCount + cedarCount + measured.length };
 }
@@ -375,7 +405,9 @@ export function buildStreetlights(corridor, terrain) {
     new THREE.MeshStandardMaterial({ color: 0x24292c, roughness: 0.58, metalness: 0.5 }), beachSpots.length);
   const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(1, 1, 1), P = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0);
-  const utilityWorld = [];
+  const utilityWorld = [], lampLenses=[];
+  const lensBase=new THREE.BoxGeometry(.56,.08,.24);
+  const beachLensBase=new THREE.BoxGeometry(.47,.08,.47);
   utilitySpots.forEach(({ i, side }, k) => {
     const [nx, nz] = corridor.normalAt(i);
     const off = corridor.hw[i] + 1.9;
@@ -387,6 +419,7 @@ export function buildStreetlights(corridor, terrain) {
     M.compose(P, Q, S);
     woodInst.setMatrixAt(k, M);
     fixtureInst.setMatrixAt(k, M);
+    lampLenses.push(lensBase.clone().translate(2.08,8.17,0).applyMatrix4(M));
     utilityWorld.push({ i, side, x: px, y: gy, z: pz, nx, nz });
   });
   beachSpots.forEach(({ i, side }, k) => {
@@ -396,7 +429,19 @@ export function buildStreetlights(corridor, terrain) {
     P.set(px, terrain.groundHeight(px, pz), pz);
     Q.setFromAxisAngle(up, Math.atan2(nz * side, -nx * side));
     M.compose(P, Q, S); beachInst.setMatrixAt(k, M);
+    lampLenses.push(beachLensBase.clone().translate(.68,4.13,0).applyMatrix4(M));
   });
+  lensBase.dispose();beachLensBase.dispose();
+  // One combined emissive mesh, not a point light per pole. Night-only;
+  // zero shadow casting, no new texture, and no per-frame animation.
+  if(lampLenses.length){
+    const lenses=new THREE.Mesh(mergeGeometries(lampLenses,false),
+      new THREE.MeshBasicMaterial({color:0xffdca7,toneMapped:false}));
+    lenses.name='Night streetlight lenses';
+    lenses.visible=false;lenses.castShadow=false;lenses.receiveShadow=false;
+    group.add(lenses);
+    lampLenses.forEach(g=>g.dispose());
+  }
   for (const inst of [woodInst, fixtureInst, beachInst]) {
     inst.instanceMatrix.needsUpdate = true;
     inst.castShadow = true; inst.receiveShadow = true;
@@ -692,15 +737,26 @@ export function buildSevenEleven(spot, terrain, heading = 0) {
     const screen = box(0.58, 0.52, 0.03, dark); screen.position.set(x, gy + 1.25, fuelZ + 0.34); g.add(screen);
   }
 
-  // pole sign facing the road + a bollard row along the front
-  const pole = cyl(0.26, 0.3, 7.5, gray, 10);
-  pole.position.set(-bw / 2 - 5, gy + 3.75, fuelZ + 2); g.add(pole);
+  // The supplied 04:39–04:41 frames show two white panels side-by-side,
+  // 7-Eleven and Petro-Canada, above a low price strip. One shared atlas/mesh.
+  const signX = -bw / 2 - 5, signZ = fuelZ + 2;
+  const pole = box(.90, 4.5, .75, dark);
+  pole.position.set(signX, gy + 2.25, signZ); g.add(pole);
+  const cabinet = box(4.65, 2.9, .24, dark);
+  cabinet.position.set(signX, gy + 4.75, signZ); g.add(cabinet);
   const signMat = new THREE.MeshStandardMaterial({
-    map: TEX.sevenEleven, roughness: 0.45, emissive: 0xffffff, emissiveMap: TEX.sevenEleven, emissiveIntensity: 0.45,
+    map: TEX.beachFuelPylon, roughness: .68, emissive: 0xffffff,
+    emissiveMap: TEX.beachFuelPylon, emissiveIntensity: .14,
   });
-  const sign = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.2, 0.3),
-    [gray, gray, gray, gray, signMat, signMat]);
-  sign.position.set(-bw / 2 - 5, gy + 8.4, fuelZ + 2); g.add(sign);
+  const faceGeo = new THREE.PlaneGeometry(4.6, 2.85);
+  const faces = [-1,1].map(side=>{
+    const face=faceGeo.clone();
+    if(side<0)face.rotateY(Math.PI);
+    return face.translate(signX,gy+4.75,signZ+side*.125);
+  });
+  const panel = new THREE.Mesh(mergeGeometries(faces), signMat);
+  panel.name = 'Departure Bay 7-Eleven / Petro-Canada road sign';
+  g.add(panel); faceGeo.dispose(); faces.forEach(face=>face.dispose());
   for (let i = -3; i <= 3; i++) {
     const b = cyl(0.11, 0.13, 0.95, new THREE.MeshStandardMaterial({ color: 0xe0b32c, roughness: 0.8 }), 8);
     b.position.set(i * 1.9, gy + 0.48, storeZ + bd / 2 + 2.4); g.add(b);
@@ -1265,43 +1321,40 @@ export function buildBaptistChurch(corridor, terrain, anchorPos, opts = {}) {
   // 2026 Street View shows a modest white rectangular hall with a shallow charcoal
   // gable and small covered entry—no bell tower or monumental cross. Put its centre
   // on the mapped OSM footprint instead of shifting it down the frontage.
-  const nave = put(box(13, 4.8, 23, white), CH, churchOut, 2.4);
-  const roofLeft = box(7.2, 0.45, 23.8, roofM); roofLeft.rotation.z = 0.22;
-  put(roofLeft, CH - 3.15, churchOut, 5.15);
-  const roofRight = box(7.2, 0.45, 23.8, roofM); roofRight.rotation.z = -0.22;
-  put(roofRight, CH + 3.15, churchOut, 5.15);
-  for (let k = -1; k <= 1; k++) put(box(1.5, 2.2, 0.2, glass), CH + k * 3.1, churchOut - 11.55, 2.45);
-  const entry = put(box(3.2, 3.2, 0.35, trim), CH, churchOut - 11.7, 1.6);
-  put(box(6.2, 0.32, 3.4, roofM), CH, churchOut - 12.8, 3.5);
-  for (const sgn of [-1, 1]) put(cyl(0.11, 0.11, 3.4, white, 8), CH + sgn * 2.7, churchOut - 14.0, 1.7);
+  if (!opts.mappedHall) {
+    put(box(13, 4.8, 23, white), CH, churchOut, 2.4);
+    const roofLeft = box(7.2, 0.45, 23.8, roofM); roofLeft.rotation.z = 0.22;
+    put(roofLeft, CH - 3.15, churchOut, 5.15);
+    const roofRight = box(7.2, 0.45, 23.8, roofM); roofRight.rotation.z = -0.22;
+    put(roofRight, CH + 3.15, churchOut, 5.15);
+    for (let k = -1; k <= 1; k++) put(box(1.5, 2.2, 0.2, glass), CH + k * 3.1, churchOut - 11.55, 2.45);
+    put(box(3.2, 3.2, 0.35, trim), CH, churchOut - 11.7, 1.6);
+    put(box(6.2, 0.32, 3.4, roofM), CH, churchOut - 12.8, 3.5);
+    for (const sgn of [-1, 1]) put(cyl(0.11, 0.11, 3.4, white, 8), CH + sgn * 2.7, churchOut - 14.0, 1.7);
+  }
 
   // ---- the party on the lawn ----
-  const [lx, lz] = at(6, 62);                               // lawn centre, straight out
+  const [lx, lz] = at(BAPTIST_LAWN.along,BAPTIST_LAWN.out);
   // A gravel apron off the kerb, so the way in reads as a way in. The corridor gets a
   // matching open zone in main.js — the guardrail has to let go here or the lawn (and
   // the castles on it) can never be reached.
   // One ribbon, vertices sampled off the terrain: a run of flat slabs turns into a
   // staircase the moment the verge rolls.
-  const APRON_STEPS = 40, APRON_HW = 5.5;
+  const APRON_STEPS = 64, APRON_HW = 3.25, APRON_LANES = 4;
   const apronPos = [], apronNorm = [], apronUV = [], apronIdx = [];
   for (let k = 0; k <= APRON_STEPS; k++) {
-    const out = -2 + 66 * (k / APRON_STEPS);
-    const [ax, az] = at(6, out);
-    for (const sgn of [-1, 1]) {
-      const px = ax + tan[0] * sgn * APRON_HW, pz = az + tan[1] * sgn * APRON_HW;
-      // per-vertex, off the drawn terrain: the comment above always said this, but the
-      // code laid every vertex at one constant level and the driveway ran up into the
-      // air at the kerb and buried itself again on the lawn.
-      apronPos.push(px, groundAt(px, pz) + 0.06, pz);
+    const out = -2 + (BAPTIST_LAWN.out + 2) * (k / APRON_STEPS);
+    const [ax, az] = at(baptistApronAlong(out), out);
+    for (let across = 0; across <= APRON_LANES; across++) {
+      const u = across / APRON_LANES, off = (u * 2 - 1) * APRON_HW;
+      const px = ax + tan[0] * off, pz = az + tan[1] * off;
+      apronPos.push(px, groundAt(px, pz) + 0.09, pz);
       apronNorm.push(0, 1, 0);
-      apronUV.push(sgn > 0 ? 1 : 0, out / 6);
-    }
-    if (k < APRON_STEPS) {
-      // Wound so the faces look up. They were the other way round, which put the
-      // driveway's normals into the ground and left it culled — the only way onto the
-      // lawn has been an invisible strip of grass this whole time.
-      const a = k * 2;
-      apronIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      apronUV.push(u, out / 6);
+      if (k < APRON_STEPS && across < APRON_LANES) {
+        const row = APRON_LANES + 1, a = k * row + across;
+        apronIdx.push(a, a + 1, a + row, a + 1, a + row + 1, a + row);
+      }
     }
   }
   const apronGeo = new THREE.BufferGeometry();
@@ -1322,7 +1375,7 @@ export function buildBaptistChurch(corridor, terrain, anchorPos, opts = {}) {
   // the level pad under them notwithstanding. The apron is the exception — it runs off
   // the pad and down to the kerb, so it is sampled per vertex.
   const lawnY = groundAt(lx, lz);
-  const lawn = new THREE.Mesh(new THREE.CircleGeometry(30, 28),
+  const lawn = new THREE.Mesh(new THREE.CircleGeometry(BAPTIST_LAWN.radius, 28),
     new THREE.MeshStandardMaterial({ color: 0x6f9a4d, roughness: 0.95 }));
   lawn.rotation.x = -Math.PI / 2;
   lawn.position.set(lx, lawnY + 0.04, lz);
@@ -1331,14 +1384,14 @@ export function buildBaptistChurch(corridor, terrain, anchorPos, opts = {}) {
   // The disc is flat and the ground under it is not, so anybody standing at
   // terrain height inside it stands *under* it. Hand the platform out and the
   // pedestrian system can put the party on top of the lawn it is drawn on.
-  const lawnPlatform = { x: lx, z: lz, r: 30, y: lawnY + 0.04 };
+  const lawnPlatform = { x: lx, z: lz, r: BAPTIST_LAWN.radius, y: lawnY + 0.04 };
 
   // bunting strung between poles round the lawn
   const buntCols = [0xd6202c, 0xffd23f, 0x2f8fd6, 0x3f8f57, 0xffffff];
   const poles = [];
   for (let k = 0; k < 8; k++) {
     const a = (k / 8) * Math.PI * 2;
-    const px = lx + Math.cos(a) * 26, pz = lz + Math.sin(a) * 26;
+    const px = lx + Math.cos(a) * (BAPTIST_LAWN.radius - 2), pz = lz + Math.sin(a) * (BAPTIST_LAWN.radius - 2);
     const pgy = lawnY;                                      // on the disc, not the grid under it
     const pole = cyl(0.09, 0.11, 5.0, new THREE.MeshStandardMaterial({ color: 0xd8d2c4, roughness: 0.8 }), 6);
     pole.position.set(px, pgy + 2.5, pz);
@@ -1378,7 +1431,7 @@ export function buildBaptistChurch(corridor, terrain, anchorPos, opts = {}) {
   // Each one is a walled inflatable with a soft top. The top is registered as a
   // trampoline so the bike launches instead of stopping dead on it.
   const castles = [];
-  const castleSpots = [[-16, 0], [12, -8], [2, 16]];
+  const castleSpots = [[-11, 0], [9, -7], [1, 10]];
   const castleCols = [0xd6202c, 0x2f8fd6, 0xffd23f];
   castleSpots.forEach(([ox, oz], k) => {
     const cx = lx + ox, cz = lz + oz;
@@ -1910,7 +1963,7 @@ export function buildBaptistChurch(corridor, terrain, anchorPos, opts = {}) {
   g.add(board.group);
 
   g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  const [ex, ez] = at(6, 40);
+  const [ex, ez] = at(baptistApronAlong(40), 40);
   return {
     group: g,
     jesus,
@@ -1925,11 +1978,11 @@ export function buildBaptistChurch(corridor, terrain, anchorPos, opts = {}) {
     jesusHeight: jH,
     lawn: lawnPlatform,
     jesusSpot: { x: jx, z: jz, heading: faceAng + Math.PI },
-    party: { x: lx, z: lz, r: 22 },
+    party: { x: lx, z: lz, r: BAPTIST_LAWN.radius - 2 },
     // solid things on the lawn. People walk round these instead of through them; the
     // bike still launches off the castle tops, which is a separate list.
     blockers: [
-      { x: nave.position.x, z: nave.position.z, hw: 6.5, hd: 11.5, rot: faceAng },
+      ...(!opts.mappedHall ? [{ x: chX, z: chZ, hw: 6.5, hd: 11.5, rot: faceAng }] : []),
       ...castles.map(c => ({ x: c.x, z: c.z, hw: c.bw, hd: c.bd, rot: 0 })),
     ],
     // the hole in the guardrail: wide enough to reach from the carriageway to the far
